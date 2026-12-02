@@ -426,7 +426,7 @@ function SummaryPageInner({
     fetch('/api/summarize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pdfUrl, docType: source, boardType, structured: true }),
+      body: JSON.stringify({ pdfUrl, docType: source, boardType, structured: true, village: slug, board, date }),
     })
       .then((r) => r.json())
       .then((data) => {

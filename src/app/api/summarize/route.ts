@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import * as cheerio from 'cheerio'
+import { put, head } from '@vercel/blob'
 
 export const maxDuration = 60
 
@@ -76,11 +77,49 @@ Rules:
 - sections: 3–6 short narrative paragraphs covering the main topics.
 - No preamble, no date restatement, no "Here is a summary" opener. Plain text only inside JSON string values.`
 
+function blobCachePath(village: string, board: string, date: string, docType: string): string {
+  return `summaries/${village}/${board}/${date}/${docType}.json`
+}
+
+async function readBlobCache(cachePath: string): Promise<{ summary: string } | null> {
+  try {
+    const blob = await head(cachePath)
+    const res = await fetch(blob.url, { cache: 'no-store' })
+    if (!res.ok) return null
+    return await res.json() as { summary: string }
+  } catch {
+    return null
+  }
+}
+
+async function writeBlobCache(cachePath: string, payload: { summary: string }): Promise<void> {
+  try {
+    await put(cachePath, JSON.stringify(payload), {
+      access: 'public',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      contentType: 'application/json',
+    })
+  } catch (e) {
+    console.error('[summarize] failed to write blob cache:', e)
+  }
+}
+
 export async function POST(req: NextRequest) {
-  const { pdfUrl, docType, boardType, structured } = await req.json()
+  const { pdfUrl, docType, boardType, structured, village, board, date } = await req.json()
 
   if (!pdfUrl || typeof pdfUrl !== 'string') {
     return NextResponse.json({ error: 'Missing pdfUrl' }, { status: 400 })
+  }
+
+  // Check server-side blob cache before calling Anthropic
+  const cachePath = village && board && date && docType
+    ? blobCachePath(village, board, date, docType)
+    : null
+
+  if (cachePath) {
+    const cached = await readBlobCache(cachePath)
+    if (cached) return NextResponse.json(cached)
   }
 
   const boardLabel = boardType === 'village' ? 'village board' : boardType === 'school' ? 'school board' : 'public library board'
@@ -130,8 +169,8 @@ export async function POST(req: NextRequest) {
 
     try {
       const message = await client.messages.create({
-        model: 'claude-sonnet-4-6',
-        max_tokens: structured ? 4096 : 1024,
+        model: 'claude-haiku-4-5-20251001',
+        max_tokens: structured ? 2048 : 1024,
         messages: [
           {
             role: 'user',
@@ -148,6 +187,7 @@ export async function POST(req: NextRequest) {
       const raw = message.content[0].type === 'text' ? message.content[0].text : ''
       if (structured) console.log('[summarize] raw structured output:', raw.slice(0, 500))
       const summary = structured ? extractJsonFromText(raw) : raw
+      if (cachePath) await writeBlobCache(cachePath, { summary })
       return NextResponse.json({ summary })
     } catch (err) {
       console.error('Claude API error (Granicus):', err)
@@ -210,6 +250,7 @@ export async function POST(req: NextRequest) {
           })
           const raw = message.content[0].type === 'text' ? message.content[0].text : ''
           const summary = structured ? extractJsonFromText(raw) : raw
+          if (cachePath) await writeBlobCache(cachePath, { summary })
           return NextResponse.json({ summary })
         } catch (err) {
           console.error('Claude API error (BoardBook PDF):', err)
@@ -225,8 +266,8 @@ export async function POST(req: NextRequest) {
 
     try {
       const message = await client.messages.create({
-        model: 'claude-sonnet-4-6',
-        max_tokens: structured ? 4096 : 1024,
+        model: 'claude-haiku-4-5-20251001',
+        max_tokens: structured ? 2048 : 1024,
         messages: [
           {
             role: 'user',
@@ -236,6 +277,7 @@ export async function POST(req: NextRequest) {
       })
       const raw = message.content[0].type === 'text' ? message.content[0].text : ''
       const summary = structured ? extractJsonFromText(raw) : raw
+      if (cachePath) await writeBlobCache(cachePath, { summary })
       return NextResponse.json({ summary })
     } catch (err) {
       console.error('Claude API error (BoardBook):', err)
@@ -298,6 +340,7 @@ export async function POST(req: NextRequest) {
     const raw = message.content[0].type === 'text' ? message.content[0].text : ''
     if (structured) console.log('[summarize] raw PDF structured output:', raw.slice(0, 500))
     const summary = structured ? extractJsonFromText(raw) : raw
+    if (cachePath) await writeBlobCache(cachePath, { summary })
     return NextResponse.json({ summary })
   } catch (err) {
     console.error('Claude API error:', err)
