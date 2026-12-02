@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import type { MeetingVotes } from '@/types'
+import { getBlobVotes, saveBlobVotes } from '@/lib/blobVoteStorage'
 
 const client = new Anthropic()
 
@@ -12,6 +13,8 @@ export async function GET(req: NextRequest) {
 
   if (!date) return NextResponse.json({ error: 'Missing date' }, { status: 400 })
 
+  const cached = await getBlobVotes(village, board, date)
+  if (cached) return NextResponse.json(cached)
   return NextResponse.json({ cached: false }, { status: 404 })
 }
 
@@ -137,6 +140,7 @@ Rules:
       )
     }
 
+    await saveBlobVotes(village, board, meetingDate, parsed)
     return NextResponse.json(parsed)
   } catch (err) {
     console.error('Claude API error:', err)

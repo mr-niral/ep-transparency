@@ -119,7 +119,7 @@ export async function POST(req: NextRequest) {
 
   if (cachePath) {
     const cached = await readBlobCache(cachePath)
-    if (cached) return NextResponse.json(cached)
+    if (cached) return NextResponse.json({ ...cached, fromCache: true })
   }
 
   const boardLabel = boardType === 'village' ? 'village board' : boardType === 'school' ? 'school board' : 'public library board'

@@ -19,11 +19,11 @@ async function fetchMeetings(village, board) {
   return res.json()
 }
 
-async function generateSummary(pdfUrl, docType, boardType) {
+async function generateSummary(pdfUrl, docType, boardType, village, board, date) {
   const res = await fetch(`${BASE_URL}/api/summarize`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pdfUrl, docType, boardType, structured: true }),
+    body: JSON.stringify({ pdfUrl, docType, boardType, structured: true, village, board, date }),
   })
   const data = await res.json()
   if (!res.ok || data.error) throw new Error(data.error ?? `HTTP ${res.status}`)
@@ -104,7 +104,7 @@ async function run() {
         process.stdout.write(`  ${label}... `)
 
         try {
-          const result = await generateSummary(url, source.key, meeting.boardType)
+          const result = await generateSummary(url, source.key, meeting.boardType, village, boardSlug(meeting.boardType), meeting.parsedDate)
           if (result.fromCache) {
             console.log('already cached')
             skipped++
