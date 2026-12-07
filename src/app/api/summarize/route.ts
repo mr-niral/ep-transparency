@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import * as cheerio from 'cheerio'
 import { put, head } from '@vercel/blob'
+import { ANTHROPIC_MODEL } from '@/lib/aiConfig'
 
 export const maxDuration = 60
 
@@ -169,21 +170,27 @@ export async function POST(req: NextRequest) {
 
     try {
       const message = await client.messages.create({
-        model: 'claude-haiku-4-5-20251001',
+        model: ANTHROPIC_MODEL,
         max_tokens: structured ? 2048 : 1024,
+        system: structured
+          ? [{ type: 'text' as const, text: STRUCTURED_PROMPT, cache_control: { type: 'ephemeral' } }]
+          : undefined,
         messages: [
           {
             role: 'user',
             content: [
               {
                 type: 'text',
-                text: `${prompt}\n\n---\n\n${text.slice(0, 12000)}`,
+                text: structured
+                  ? `This is a ${boardLabel} ${typeLabel}.\n\n---\n\n${text.slice(0, 12000)}`
+                  : `${prompt}\n\n---\n\n${text.slice(0, 12000)}`,
               },
             ],
           },
         ],
       })
 
+      console.log(`[ai] route=summarize/granicus model=${ANTHROPIC_MODEL} in=${message.usage.input_tokens} out=${message.usage.output_tokens}`)
       const raw = message.content[0].type === 'text' ? message.content[0].text : ''
       if (structured) console.log('[summarize] raw structured output:', raw.slice(0, 500))
       const summary = structured ? extractJsonFromText(raw) : raw
@@ -238,16 +245,24 @@ export async function POST(req: NextRequest) {
         }
         try {
           const message = await client.messages.create({
-            model: 'claude-sonnet-4-6',
-            max_tokens: structured ? 4096 : 1024,
+            model: ANTHROPIC_MODEL,
+            max_tokens: structured ? 2048 : 1024,
+            system: structured
+              ? [{ type: 'text' as const, text: STRUCTURED_PROMPT, cache_control: { type: 'ephemeral' } }]
+              : undefined,
             messages: [{
               role: 'user',
               content: [
-                { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdfBuf.toString('base64') } },
-                { type: 'text', text: prompt },
+                {
+                  type: 'document',
+                  source: { type: 'base64', media_type: 'application/pdf', data: pdfBuf.toString('base64') },
+                  cache_control: { type: 'ephemeral' },
+                },
+                { type: 'text', text: structured ? `This is a ${boardLabel} ${typeLabel}.` : prompt },
               ],
             }],
           })
+          console.log(`[ai] route=summarize/boardbook-pdf model=${ANTHROPIC_MODEL} in=${message.usage.input_tokens} out=${message.usage.output_tokens}`)
           const raw = message.content[0].type === 'text' ? message.content[0].text : ''
           const summary = structured ? extractJsonFromText(raw) : raw
           if (cachePath) await writeBlobCache(cachePath, { summary })
@@ -266,15 +281,21 @@ export async function POST(req: NextRequest) {
 
     try {
       const message = await client.messages.create({
-        model: 'claude-haiku-4-5-20251001',
+        model: ANTHROPIC_MODEL,
         max_tokens: structured ? 2048 : 1024,
+        system: structured
+          ? [{ type: 'text' as const, text: STRUCTURED_PROMPT, cache_control: { type: 'ephemeral' } }]
+          : undefined,
         messages: [
           {
             role: 'user',
-            content: [{ type: 'text', text: `${prompt}\n\n---\n\n${text.slice(0, 12000)}` }],
+            content: [{ type: 'text', text: structured
+              ? `This is a ${boardLabel} ${typeLabel}.\n\n---\n\n${text.slice(0, 12000)}`
+              : `${prompt}\n\n---\n\n${text.slice(0, 12000)}` }],
           },
         ],
       })
+      console.log(`[ai] route=summarize/boardbook-text model=${ANTHROPIC_MODEL} in=${message.usage.input_tokens} out=${message.usage.output_tokens}`)
       const raw = message.content[0].type === 'text' ? message.content[0].text : ''
       const summary = structured ? extractJsonFromText(raw) : raw
       if (cachePath) await writeBlobCache(cachePath, { summary })
@@ -314,8 +335,11 @@ export async function POST(req: NextRequest) {
 
   try {
     const message = await client.messages.create({
-      model: 'claude-sonnet-4-6',
-      max_tokens: structured ? 4096 : 1024,
+      model: ANTHROPIC_MODEL,
+      max_tokens: structured ? 2048 : 1024,
+      system: structured
+        ? [{ type: 'text' as const, text: STRUCTURED_PROMPT, cache_control: { type: 'ephemeral' } }]
+        : undefined,
       messages: [
         {
           role: 'user',
@@ -327,16 +351,18 @@ export async function POST(req: NextRequest) {
                 media_type: 'application/pdf',
                 data: base64Pdf,
               },
+              cache_control: { type: 'ephemeral' },
             },
             {
               type: 'text',
-              text: prompt,
+              text: structured ? `This is a ${boardLabel} ${typeLabel}.` : prompt,
             },
           ],
         },
       ],
     })
 
+    console.log(`[ai] route=summarize/pdf model=${ANTHROPIC_MODEL} in=${message.usage.input_tokens} out=${message.usage.output_tokens}`)
     const raw = message.content[0].type === 'text' ? message.content[0].text : ''
     if (structured) console.log('[summarize] raw PDF structured output:', raw.slice(0, 500))
     const summary = structured ? extractJsonFromText(raw) : raw

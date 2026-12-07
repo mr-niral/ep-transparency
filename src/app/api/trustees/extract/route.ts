@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import type { MeetingExtraction, MotionRecord, MotionVote, TrusteeRecord, BoardRoster } from '@/types'
+import { ANTHROPIC_MODEL } from '@/lib/aiConfig'
 import {
   getMeetingExtraction,
   saveMeetingExtraction,
@@ -18,6 +19,45 @@ import {
 } from '@/lib/trusteeRoster'
 
 const client = new Anthropic()
+
+// Static instructions — entirely no variable data, so fully cacheable
+const TRUSTEES_SYSTEM = `You are extracting structured data from public board meeting minutes.
+
+Return ONLY a valid JSON object — no markdown, no explanation. Use this exact schema:
+
+{
+  "rollCall": {
+    "present": ["name exactly as written, including title if given, e.g. 'President Pesko', 'Trustee Balundis'"],
+    "remote": ["same format — only if the minutes explicitly note remote/virtual attendance"],
+    "absent": ["same format"]
+  },
+  "motions": [
+    {
+      "order": 1,
+      "description": "one-sentence plain-English description of what was voted on",
+      "outcome": "passed",
+      "voteType": "roll_call",
+      "isConsentAgenda": false,
+      "mover": "name exactly as written, or null",
+      "seconder": "name exactly as written, or null",
+      "votes": {
+        "name exactly as written": "yes"
+      }
+    }
+  ]
+}
+
+Rules:
+- outcome must be one of: "passed", "failed", "tabled", "unknown"
+- voteType: "roll_call" if individual votes are recorded by name; "voice" if minutes say "all in favor", "unanimous", or no names are listed
+- For voice votes, set votes to {}
+- For roll-call votes, include every board member's vote
+- vote values must be: "yes", "no", "abstain", or "absent"
+- isConsentAgenda: true only if the minutes explicitly use the phrase "consent agenda"
+- Skip motions to adjourn entirely
+- If no roll call is recorded in these minutes, return rollCall with all three arrays empty
+- Use names exactly as written in the minutes — do not normalize or abbreviate
+- Do not invent or guess any data`
 
 // ── Claude schema returned by the extraction prompt ───────────────────────────
 
@@ -133,49 +173,12 @@ export async function POST(req: NextRequest) {
   const base64Pdf = pdfBuffer.toString('base64')
 
   // ── Call Claude ───────────────────────────────────────────────────────────
-  const prompt = `You are extracting structured data from public board meeting minutes.
-
-Return ONLY a valid JSON object — no markdown, no explanation. Use this exact schema:
-
-{
-  "rollCall": {
-    "present": ["name exactly as written, including title if given, e.g. 'President Pesko', 'Trustee Balundis'"],
-    "remote": ["same format — only if the minutes explicitly note remote/virtual attendance"],
-    "absent": ["same format"]
-  },
-  "motions": [
-    {
-      "order": 1,
-      "description": "one-sentence plain-English description of what was voted on",
-      "outcome": "passed",
-      "voteType": "roll_call",
-      "isConsentAgenda": false,
-      "mover": "name exactly as written, or null",
-      "seconder": "name exactly as written, or null",
-      "votes": {
-        "name exactly as written": "yes"
-      }
-    }
-  ]
-}
-
-Rules:
-- outcome must be one of: "passed", "failed", "tabled", "unknown"
-- voteType: "roll_call" if individual votes are recorded by name; "voice" if minutes say "all in favor", "unanimous", or no names are listed
-- For voice votes, set votes to {}
-- For roll-call votes, include every board member's vote
-- vote values must be: "yes", "no", "abstain", or "absent"
-- isConsentAgenda: true only if the minutes explicitly use the phrase "consent agenda"
-- Skip motions to adjourn entirely
-- If no roll call is recorded in these minutes, return rollCall with all three arrays empty
-- Use names exactly as written in the minutes — do not normalize or abbreviate
-- Do not invent or guess any data`
-
   let raw: RawExtraction
   try {
     const message = await client.messages.create({
-      model: 'claude-sonnet-4-6',
+      model: ANTHROPIC_MODEL,
       max_tokens: 4096,
+      system: [{ type: 'text' as const, text: TRUSTEES_SYSTEM, cache_control: { type: 'ephemeral' } }],
       messages: [
         {
           role: 'user',
@@ -183,12 +186,13 @@ Rules:
             {
               type: 'document',
               source: { type: 'base64', media_type: 'application/pdf', data: base64Pdf },
+              cache_control: { type: 'ephemeral' },
             },
-            { type: 'text', text: prompt },
           ],
         },
       ],
     })
+    console.log(`[ai] route=trustees/extract model=${ANTHROPIC_MODEL} in=${message.usage.input_tokens} out=${message.usage.output_tokens} village=${village} board=${board} date=${meetingDate}`)
     const text = message.content[0].type === 'text' ? message.content[0].text : ''
     raw = JSON.parse(text) as RawExtraction
   } catch (err) {

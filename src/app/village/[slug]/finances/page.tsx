@@ -530,14 +530,14 @@ const NOTABLE_TYPE_STYLES: Record<string, { badge: string; label: string }> = {
   other:    { badge: 'bg-gray-100 text-gray-600',    label: 'Other' },
 }
 
-function ReportsTab() {
+function ReportsTab({ village }: { village: string }) {
   const [meetings, setMeetings] = useState<Meeting[]>([])
   const [snapshots, setSnapshots] = useState<FinancialSnapshot[]>([])
   const [loadingDates, setLoadingDates] = useState<Set<string>>(new Set())
   const [errors, setErrors] = useState<Record<string, string>>({})
 
   useEffect(() => {
-    fetch('/api/meetings')
+    fetch(`/api/meetings?village=${village}`)
       .then((r) => r.json())
       .then((data: Meeting[]) => {
         const filtered = data.filter((m) => m.year === 2026 && !!m.minutesUrl)
@@ -547,7 +547,7 @@ function ReportsTab() {
       .catch(() => {/* silently ignore */})
 
     setSnapshots(loadAllSnapshots())
-  }, [])
+  }, [village])
 
   const snapshotMap = useMemo(() => {
     const m: Record<string, FinancialSnapshot> = {}
@@ -567,6 +567,8 @@ function ReportsTab() {
           minutesUrl: meeting.minutesUrl,
           meetingDate: meeting.parsedDate,
           meetingDateLabel: meeting.date,
+          village,
+          board: 'library-board',
         }),
       })
       const data = await res.json()
@@ -850,7 +852,7 @@ function FinancesContent({ params }: { params: Promise<{ slug: string }> }) {
         {tab === 'spending' && <SpendingTab />}
         {tab === 'vendors' && <VendorsTab />}
         {tab === 'legal' && <LegalTab />}
-        {tab === 'reports' && <ReportsTab />}
+        {tab === 'reports' && <ReportsTab village={slug} />}
       </main>
     </div>
   )

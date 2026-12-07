@@ -17,6 +17,11 @@ const BASE_URL = process.env.EXTRACT_BASE_URL ?? 'https://villagehallrecord.org'
 
 const ALL_VILLAGES = ['elmwood-park-il', 'riverside-il']
 
+// Safety cap: max new (non-cached) Anthropic API calls per run.
+// Override: MAX_AI_CALLS=200 node scripts/extract-trustees.mjs
+const MAX_AI_CALLS = parseInt(process.env.MAX_AI_CALLS ?? '50', 10)
+let newApiCalls = 0
+
 const ALL_BOARDS = [
   { key: 'library', slug: 'library-board' },
   { key: 'village', slug: 'village-board' },
@@ -129,6 +134,11 @@ async function run() {
       for (const meeting of withMinutes) {
         process.stdout.write(`  ${meeting.parsedDate}  `)
         try {
+          if (newApiCalls >= MAX_AI_CALLS) {
+            console.error(`\n[COST GUARD] Reached limit of ${MAX_AI_CALLS} new API calls. Stopping.`)
+            console.error(`  To run more, set: MAX_AI_CALLS=${MAX_AI_CALLS + 50} node scripts/extract-trustees.mjs`)
+            process.exit(1)
+          }
           const result = await extract(village, board.slug, meeting, forceMode)
 
           if (result.fromCache) {
@@ -136,6 +146,7 @@ async function run() {
             skipped++
             continue
           }
+          newApiCalls++
 
           if (result.status === 'not_available') {
             console.log(`NOT AVAILABLE — ${result.reason ?? 'unknown reason'}`)

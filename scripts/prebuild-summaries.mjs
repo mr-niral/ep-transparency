@@ -7,6 +7,11 @@ const BASE_URL = 'https://villagehallrecord.org'
 
 const VILLAGES = ['elmwood-park-il', 'riverside-il']
 
+// Safety cap: max new (non-cached) Anthropic API calls per run.
+// Override: MAX_AI_CALLS=400 node scripts/prebuild-summaries.mjs
+const MAX_AI_CALLS = parseInt(process.env.MAX_AI_CALLS ?? '100', 10)
+let newApiCalls = 0
+
 async function fetchMeetings(village, board) {
   const url =
     board === 'library'
@@ -104,15 +109,22 @@ async function run() {
         process.stdout.write(`  ${label}... `)
 
         try {
+          if (newApiCalls >= MAX_AI_CALLS) {
+            console.error(`\n[COST GUARD] Reached limit of ${MAX_AI_CALLS} new API calls. Stopping.`)
+            console.error(`  To run more, set: MAX_AI_CALLS=${MAX_AI_CALLS + 100} node scripts/prebuild-summaries.mjs`)
+            process.exit(1)
+          }
           const result = await generateSummary(url, source.key, meeting.boardType, village, boardSlug(meeting.boardType), meeting.parsedDate)
           if (result.fromCache) {
             console.log('already cached')
             skipped++
-          } else if (result.cacheError) {
-            console.log(`generated but cache FAILED: ${result.cacheError}`)
-            done++
           } else {
-            console.log('generated + cached ✓')
+            newApiCalls++
+            if (result.cacheError) {
+              console.log(`generated but cache FAILED: ${result.cacheError}`)
+            } else {
+              console.log('generated + cached ✓')
+            }
             done++
           }
         } catch (err) {
@@ -132,11 +144,17 @@ async function run() {
         const label = `${meeting.boardType} / ${meeting.parsedDate}`
         process.stdout.write(`  votes ${label}... `)
         try {
+          if (newApiCalls >= MAX_AI_CALLS) {
+            console.error(`\n[COST GUARD] Reached limit of ${MAX_AI_CALLS} new API calls. Stopping.`)
+            console.error(`  To run more, set: MAX_AI_CALLS=${MAX_AI_CALLS + 100} node scripts/prebuild-summaries.mjs`)
+            process.exit(1)
+          }
           const cached = await isVotesCached(village, slug, meeting.parsedDate)
           if (cached) {
             console.log('already cached')
             vSkipped++
           } else {
+            newApiCalls++
             await extractVotes(village, slug, meeting)
             console.log('extracted + cached ✓')
             vDone++

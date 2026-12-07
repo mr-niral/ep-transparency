@@ -1,42 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import type { FinancialSnapshot } from '@/types'
+import { getBlobFinances, saveBlobFinances } from '@/lib/blobFinanceStorage'
+import { ANTHROPIC_MODEL } from '@/lib/aiConfig'
 
 const client = new Anthropic()
 
-export async function POST(req: NextRequest) {
-  const { minutesUrl, meetingDate, meetingDateLabel } = await req.json()
-
-  if (!minutesUrl || typeof minutesUrl !== 'string') {
-    return NextResponse.json({ error: 'Missing minutesUrl' }, { status: 400 })
-  }
-  if (!meetingDate || !meetingDateLabel) {
-    return NextResponse.json({ error: 'Missing meetingDate or meetingDateLabel' }, { status: 400 })
-  }
-
-  // Fetch the PDF
-  let pdfBuffer: Buffer
-  try {
-    const res = await fetch(minutesUrl, { headers: { 'User-Agent': 'ep-transparency/1.0' } })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    pdfBuffer = Buffer.from(await res.arrayBuffer())
-  } catch (err) {
-    console.error('Failed to fetch PDF:', err)
-    return NextResponse.json(
-      { error: 'Could not retrieve the minutes PDF. It may no longer be available.' },
-      { status: 502 }
-    )
-  }
-
-  const base64Pdf = pdfBuffer.toString('base64')
-
-  const prompt = `You are extracting structured financial data from public library board meeting minutes.
+// Static instructions — in system so the same content can be prompt-cached across calls
+const FINANCES_SYSTEM = `You are extracting structured financial data from public library board meeting minutes.
 
 Return ONLY a valid JSON object — no markdown, no explanation, no surrounding text. The JSON must match this exact schema:
 
 {
-  "meetingDate": "${meetingDate}",
-  "meetingDateLabel": "${meetingDateLabel}",
+  "meetingDate": "YYYY-MM-DD",
+  "meetingDateLabel": "Month DD, YYYY",
   "cashBalances": {
     "generalFund": number or null,
     "buildingFund": number or null,
@@ -66,10 +43,49 @@ Rules:
 - If a field is not found in the document, use null (for numbers/strings) or [] (for arrays).
 - Do not invent or guess any data.`
 
+export async function POST(req: NextRequest) {
+  const {
+    minutesUrl,
+    meetingDate,
+    meetingDateLabel,
+    village = 'elmwood-park-il',
+    board = 'library-board',
+  } = await req.json()
+
+  if (!minutesUrl || typeof minutesUrl !== 'string') {
+    return NextResponse.json({ error: 'Missing minutesUrl' }, { status: 400 })
+  }
+  if (!meetingDate || !meetingDateLabel) {
+    return NextResponse.json({ error: 'Missing meetingDate or meetingDateLabel' }, { status: 400 })
+  }
+
+  // Check server-side blob cache before calling Anthropic
+  const cached = await getBlobFinances(village, board, meetingDate)
+  if (cached) {
+    return NextResponse.json({ ...cached, fromCache: true })
+  }
+
+  // Fetch the PDF
+  let pdfBuffer: Buffer
+  try {
+    const res = await fetch(minutesUrl, { headers: { 'User-Agent': 'ep-transparency/1.0' } })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    pdfBuffer = Buffer.from(await res.arrayBuffer())
+  } catch (err) {
+    console.error('Failed to fetch PDF:', err)
+    return NextResponse.json(
+      { error: 'Could not retrieve the minutes PDF. It may no longer be available.' },
+      { status: 502 }
+    )
+  }
+
+  const base64Pdf = pdfBuffer.toString('base64')
+
   try {
     const message = await client.messages.create({
-      model: 'claude-sonnet-4-6',
+      model: ANTHROPIC_MODEL,
       max_tokens: 2048,
+      system: [{ type: 'text' as const, text: FINANCES_SYSTEM, cache_control: { type: 'ephemeral' } }],
       messages: [
         {
           role: 'user',
@@ -81,15 +97,18 @@ Rules:
                 media_type: 'application/pdf',
                 data: base64Pdf,
               },
+              cache_control: { type: 'ephemeral' },
             },
             {
               type: 'text',
-              text: prompt,
+              text: `Set "meetingDate" to "${meetingDate}" and "meetingDateLabel" to "${meetingDateLabel}" in your JSON output.`,
             },
           ],
         },
       ],
     })
+
+    console.log(`[ai] route=finances model=${ANTHROPIC_MODEL} in=${message.usage.input_tokens} out=${message.usage.output_tokens} village=${village} board=${board} date=${meetingDate}`)
 
     const raw = message.content[0].type === 'text' ? message.content[0].text : ''
 
@@ -109,6 +128,13 @@ Rules:
         { error: 'Claude response missing required fields.' },
         { status: 500 }
       )
+    }
+
+    // Save to blob so subsequent requests (from any user) are served from cache
+    try {
+      await saveBlobFinances(village, board, meetingDate, parsed)
+    } catch (e) {
+      console.error('[finances] failed to write blob cache:', e)
     }
 
     return NextResponse.json(parsed)

@@ -2,8 +2,38 @@ import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import type { MeetingVotes } from '@/types'
 import { getBlobVotes, saveBlobVotes } from '@/lib/blobVoteStorage'
+import { ANTHROPIC_MODEL } from '@/lib/aiConfig'
 
 const client = new Anthropic()
+
+// Static instructions — in system so the same content can be prompt-cached across calls
+const VOTES_SYSTEM = `You are extracting structured vote data from public board meeting minutes.
+
+Return ONLY a valid JSON object — no markdown, no explanation, no surrounding text. The JSON must match this exact schema:
+
+{
+  "meetingDate": "YYYY-MM-DD",
+  "meetingDateLabel": "Month DD, YYYY",
+  "votes": [
+    {
+      "motion": "string describing the motion",
+      "mover": "Trustee Name or null",
+      "seconder": "Trustee Name or null",
+      "result": "passed" | "failed" | "tabled" | "unknown",
+      "ballots": {
+        "Trustee Name": "yes" | "no" | "abstain" | "absent"
+      }
+    }
+  ]
+}
+
+Rules:
+- Include every motion that had a recorded vote, EXCEPT motions to adjourn — skip those entirely.
+- If the minutes show a roll call vote, list each trustee's vote in "ballots".
+- If the minutes only show a voice vote with no individual names, leave "ballots" as {}.
+- If no individual votes are recorded anywhere in the document, return "votes": [].
+- Use the exact trustee names as written in the minutes.
+- Do not invent or guess any data.`
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
@@ -67,38 +97,11 @@ export async function POST(req: NextRequest) {
 
   const base64Pdf = pdfBuffer.toString('base64')
 
-  const prompt = `You are extracting structured vote data from public board meeting minutes.
-
-Return ONLY a valid JSON object — no markdown, no explanation, no surrounding text. The JSON must match this exact schema:
-
-{
-  "meetingDate": "${meetingDate}",
-  "meetingDateLabel": "${meetingDateLabel}",
-  "votes": [
-    {
-      "motion": "string describing the motion",
-      "mover": "Trustee Name or null",
-      "seconder": "Trustee Name or null",
-      "result": "passed" | "failed" | "tabled" | "unknown",
-      "ballots": {
-        "Trustee Name": "yes" | "no" | "abstain" | "absent"
-      }
-    }
-  ]
-}
-
-Rules:
-- Include every motion that had a recorded vote, EXCEPT motions to adjourn — skip those entirely.
-- If the minutes show a roll call vote, list each trustee's vote in "ballots".
-- If the minutes only show a voice vote with no individual names, leave "ballots" as {}.
-- If no individual votes are recorded anywhere in the document, return "votes": [].
-- Use the exact trustee names as written in the minutes.
-- Do not invent or guess any data.`
-
   try {
     const message = await client.messages.create({
-      model: 'claude-sonnet-4-6',
+      model: ANTHROPIC_MODEL,
       max_tokens: 2048,
+      system: [{ type: 'text' as const, text: VOTES_SYSTEM, cache_control: { type: 'ephemeral' } }],
       messages: [
         {
           role: 'user',
@@ -110,15 +113,18 @@ Rules:
                 media_type: 'application/pdf',
                 data: base64Pdf,
               },
+              cache_control: { type: 'ephemeral' },
             },
             {
               type: 'text',
-              text: prompt,
+              text: `Set "meetingDate" to "${meetingDate}" and "meetingDateLabel" to "${meetingDateLabel}" in your JSON output.`,
             },
           ],
         },
       ],
     })
+
+    console.log(`[ai] route=votes model=${ANTHROPIC_MODEL} in=${message.usage.input_tokens} out=${message.usage.output_tokens} village=${village} board=${board} date=${meetingDate}`)
 
     const raw = message.content[0].type === 'text' ? message.content[0].text : ''
 
