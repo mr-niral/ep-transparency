@@ -125,6 +125,56 @@ export async function scrapeMeetings(): Promise<Meeting[]> {
 const SCHOOL_BOARD_URL = 'https://www.epcusd401.org/board-of-education/board-meetings'
 const SCHOOL_BOARD_PORTAL = 'https://epcusd401.community.diligentoneplatform.com/Portal/'
 
+// epcusd401.org added Cloudflare bot protection (~Dec 2026) which blocks
+// server-side scrapers. This static list is the fallback.
+// Update when new meetings are posted: https://www.epcusd401.org/board-of-education/board-meetings
+const EP_SCHOOL_MEETINGS_STATIC: Meeting[] = [
+  { date: 'Nov 18, 2026', parsedDate: '2026-11-18', year: 2026, meetingType: 'Regular Meeting',        agendaUrl:  'https://www.epcusd401.org/fs/resource-manager/view/f851302a-cee3-4c03-a18d-2f3faefd942a' },
+  { date: 'Nov 4, 2026',  parsedDate: '2026-11-04', year: 2026, meetingType: 'Committee of the Whole', minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/dd91b15a-2f0e-47c3-bac2-ee5975e8c667' },
+  { date: 'Oct 28, 2026', parsedDate: '2026-10-28', year: 2026, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/cc0433ab-a69e-4be5-b42f-2d5a6a1563ab' },
+  { date: 'Oct 19, 2026', parsedDate: '2026-10-19', year: 2026, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/8677358a-b9de-4a94-abd4-e14f05028ec8' },
+  { date: 'Sept 16, 2026',parsedDate: '2026-09-16', year: 2026, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/c1b76584-110a-4c54-84c0-d61d6cb0bdb8' },
+  { date: 'Sept 2, 2026', parsedDate: '2026-09-02', year: 2026, meetingType: 'Committee of the Whole', minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/4ffe48e7-97dd-4ae1-8d5e-f1500ba85475' },
+  { date: 'Aug 19, 2026', parsedDate: '2026-08-19', year: 2026, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/e167082a-b86f-4a6e-8ab0-e8081265c8c2' },
+  { date: 'Aug 5, 2026',  parsedDate: '2026-08-05', year: 2026, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/6e9d5d49-e90a-4215-b540-98480ca7a5ae' },
+  { date: 'May 20, 2026', parsedDate: '2026-05-20', year: 2026, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/1ba89210-3dc7-422d-b1be-677ee1b3ea8f' },
+  { date: 'May 6, 2026',  parsedDate: '2026-05-06', year: 2026, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/7cc3fd64-71c9-47d6-b85b-38aaa546cbf9' },
+  { date: 'Feb 18, 2026', parsedDate: '2026-02-18', year: 2026, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/efa8bf3b-e31e-40a5-934a-417c4930c532' },
+  { date: 'Feb 9, 2026',  parsedDate: '2026-02-09', year: 2026, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/0c4344b0-00da-4954-bde3-ce7afc040503' },
+  { date: 'Feb 4, 2026',  parsedDate: '2026-02-04', year: 2026, meetingType: 'Committee of the Whole', minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/35c66947-6f4f-49b5-955f-089bb7a65ed9' },
+  { date: 'Jan 21, 2026', parsedDate: '2026-01-21', year: 2026, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/ead3cef4-d1ba-44d1-9283-907a39ba4ee1' },
+  { date: 'Jan 7, 2026',  parsedDate: '2026-01-07', year: 2026, meetingType: 'Committee of the Whole', minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/82d10d48-f2dc-424a-bc4d-bfd24d4590c5' },
+  { date: 'Dec 17, 2025', parsedDate: '2025-12-17', year: 2025, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/90ad8510-fea3-4898-ad15-c554fb8e29ec' },
+  { date: 'Dec 3, 2025',  parsedDate: '2025-12-03', year: 2025, meetingType: 'Committee of the Whole', minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/9d3f61e7-89ee-45d7-8f00-1ce5469cbba6' },
+  { date: 'Nov 19, 2025', parsedDate: '2025-11-19', year: 2025, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/a60f0767-660b-41e2-a7a1-3816c154c388' },
+  { date: 'Nov 5, 2025',  parsedDate: '2025-11-05', year: 2025, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/242fa747-f3da-460f-bd29-5826fff29f85' },
+  { date: 'Oct 21, 2025', parsedDate: '2025-10-21', year: 2025, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/6be16622-a7b2-4f85-8727-513d7a575f8f' },
+  { date: 'Oct 15, 2025', parsedDate: '2025-10-15', year: 2025, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/82816fb9-772b-4bc7-a6b7-3058b00b3551' },
+  { date: 'Oct 1, 2025',  parsedDate: '2025-10-01', year: 2025, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/2330a889-11cd-46b7-911c-960f394476a4' },
+  { date: 'Sept 17, 2025',parsedDate: '2025-09-17', year: 2025, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/4eeff556-e27b-4339-8584-4825aeaea06b' },
+  { date: 'Sept 3, 2025', parsedDate: '2025-09-03', year: 2025, meetingType: 'Committee of the Whole', minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/268f74a0-8817-4a3a-bf82-b6948cf040cd' },
+  { date: 'Aug 20, 2025', parsedDate: '2025-08-20', year: 2025, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/d8949683-0586-4a3d-ab76-38659fc9b167' },
+  { date: 'Aug 6, 2025',  parsedDate: '2025-08-06', year: 2025, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/1cb201ef-d08b-4bbe-bae1-b558a77d4a1f' },
+  { date: 'May 28, 2025', parsedDate: '2025-05-28', year: 2025, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/b2127b70-d8b4-4e4e-ac52-d0214e937282' },
+  { date: 'May 7, 2025',  parsedDate: '2025-05-07', year: 2025, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/f2f69161-1bda-4525-872c-0acb98544c01' },
+  { date: 'Apr 23, 2025', parsedDate: '2025-04-23', year: 2025, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/c81961f6-0f1b-4dea-b0bd-9d54c5fc336e' },
+  { date: 'Apr 9, 2025',  parsedDate: '2025-04-09', year: 2025, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/a54abf7f-d0da-4ed7-9107-c33e4f3d27f3' },
+  { date: 'Mar 19, 2025', parsedDate: '2025-03-19', year: 2025, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/30b598ea-ab52-464e-b5fc-282bcb50224b' },
+  { date: 'Feb 26, 2025', parsedDate: '2025-02-26', year: 2025, meetingType: 'Regular Meeting',        portalUrl:  SCHOOL_BOARD_PORTAL },
+  { date: 'Feb 5, 2025',  parsedDate: '2025-02-05', year: 2025, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/d9d7a059-ac1b-47f1-b76a-ff1f670d1237' },
+  { date: 'Jan 22, 2025', parsedDate: '2025-01-22', year: 2025, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/1c72f2bf-2af2-419c-9547-a4a8bfdd7866' },
+  { date: 'Jan 8, 2025',  parsedDate: '2025-01-08', year: 2025, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/3c823974-0ea0-49e2-ac2c-9d2c13776f17' },
+  { date: 'Dec 18, 2024', parsedDate: '2024-12-18', year: 2024, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/cdad3fae-078b-4dd2-ac3e-f0606a1c0cc3' },
+  { date: 'Nov 6, 2024',  parsedDate: '2024-11-06', year: 2024, meetingType: 'Committee of the Whole', minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/01e229b4-15ff-4879-a235-12001bd89893' },
+  { date: 'Oct 23, 2024', parsedDate: '2024-10-23', year: 2024, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/a9764252-ff7b-47d0-babd-e8ced1c35270' },
+  { date: 'Oct 9, 2024',  parsedDate: '2024-10-09', year: 2024, meetingType: 'Committee of the Whole', minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/dcab927f-f087-4a10-8133-ac2721d06742' },
+  { date: 'Oct 1, 2024',  parsedDate: '2024-10-01', year: 2024, meetingType: 'Special Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/b24f694e-9aeb-4c0d-bb19-42c178ca3925' },
+  { date: 'Sept 25, 2024',parsedDate: '2024-09-25', year: 2024, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/3805ac6c-d7d4-4f8d-b010-8ab7beb6a11a' },
+  { date: 'Sept 11, 2024',parsedDate: '2024-09-11', year: 2024, meetingType: 'Committee of the Whole', minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/460ed8a8-cb54-4f3a-b8bc-987d5ed33b9d' },
+  { date: 'Aug 28, 2024', parsedDate: '2024-08-28', year: 2024, meetingType: 'Regular Meeting',        minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/70e0e6d8-e87f-470e-a2ab-609cbba611fd' },
+  { date: 'Aug 14, 2024', parsedDate: '2024-08-14', year: 2024, meetingType: 'Committee of the Whole', minutesUrl: 'https://www.epcusd401.org/fs/resource-manager/view/6e0b42c8-aa0f-469f-aada-e81e9db6e689' },
+]
+
 const ABBR_MONTH_MAP: Record<string, number> = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
   jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
@@ -195,6 +245,7 @@ async function fetchSchoolPostDocs(
 }
 
 export async function scrapeSchoolMeetings(): Promise<Meeting[]> {
+  try {
   const res = await fetch(SCHOOL_BOARD_URL, {
     headers: { 'User-Agent': 'ep-transparency/1.0' },
     next: { revalidate: 43200 },
@@ -257,9 +308,16 @@ export async function scrapeSchoolMeetings(): Promise<Meeting[]> {
     }
   }
 
-  return Array.from(meetingMap.values())
+  const scraped = Array.from(meetingMap.values())
     .filter((m) => m.year >= 2020)
     .sort((a, b) => b.parsedDate.localeCompare(a.parsedDate))
+
+  if (scraped.length === 0) return EP_SCHOOL_MEETINGS_STATIC
+  return scraped
+  } catch {
+    // Cloudflare or network error — return static seed data
+    return EP_SCHOOL_MEETINGS_STATIC
+  }
 }
 
 // ─── Riverside Village Board Meetings (CivicPlus Agenda Center) ─────────────
