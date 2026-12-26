@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, use, useEffect, useState, useMemo, Suspense } from 'react'
+import React, { Fragment, use, useEffect, useState, useMemo, Suspense } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { villages } from '@/data/villages'
@@ -54,45 +54,137 @@ function statusColor(status: Decision['status']): string {
   return '#46504A'
 }
 
-// ── Skeleton ─────────────────────────────────────────────────────────────────
+// ── SummarizeLoader ───────────────────────────────────────────────────────────
 
-function Skeleton() {
+const LOADER_MESSAGES = [
+  'Reading the agenda…',
+  'Counting the votes…',
+  'Following the money…',
+  'Parsing parliamentary procedure…',
+  'Your tax dollars at work…',
+  'Checking who showed up…',
+  'Translating government speak…',
+  'Decoding the motion to table the motion…',
+]
+
+function CubeFace({ children, transform }: { children: React.ReactNode; transform: string }) {
   return (
-    <div className="flex flex-col gap-10 animate-pulse">
-      <div className="flex flex-col gap-4 pb-7" style={{ borderBottom: '3px double #D5D9D3' }}>
-        <div className="h-3 w-48 bg-rule rounded" />
-        <div className="h-12 w-3/4 bg-rule rounded" />
-        <div className="h-4 w-64 bg-rule-soft rounded" />
+    <div
+      style={{
+        position: 'absolute',
+        width: 72,
+        height: 72,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: '#1E4D36',
+        border: '2px solid #123323',
+        borderRadius: 10,
+        transform,
+      }}
+    >
+      {children}
+    </div>
+  )
+}
+
+function FaceIcon({ children }: { children: React.ReactNode }) {
+  return (
+    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {children}
+    </svg>
+  )
+}
+
+function SummarizeLoader() {
+  const [idx, setIdx] = useState(0)
+  const [visible, setVisible] = useState(true)
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setVisible(false)
+      setTimeout(() => {
+        setIdx((i) => (i + 1) % LOADER_MESSAGES.length)
+        setVisible(true)
+      }, 320)
+    }, 3200)
+    return () => clearInterval(timer)
+  }, [])
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '400px', gap: '48px' }}>
+      {/* Cube */}
+      <div style={{ perspective: '500px', width: 72, height: 72 }}>
+        <div style={{ width: 72, height: 72, position: 'relative', transformStyle: 'preserve-3d', animation: 'cube-spin 5s linear infinite' }}>
+          {/* Front — Building */}
+          <CubeFace transform="translateZ(36px)">
+            <FaceIcon>
+              <path d="M3 21h18" />
+              <path d="M5 21V9l7-6 7 6v12" />
+              <path d="M10 21v-6h4v6" />
+            </FaceIcon>
+          </CubeFace>
+          {/* Back — Scale of justice */}
+          <CubeFace transform="rotateY(180deg) translateZ(36px)">
+            <FaceIcon>
+              <path d="M12 3v18" />
+              <path d="M5.5 7l-3 5h6l-3-5z" />
+              <path d="M18.5 7l-3 5h6l-3-5z" />
+              <path d="M4 20h16" />
+            </FaceIcon>
+          </CubeFace>
+          {/* Right — Gavel */}
+          <CubeFace transform="rotateY(90deg) translateZ(36px)">
+            <FaceIcon>
+              <path d="M14 2l8 8-11 11-8-8 11-11z" />
+              <path d="M2 22l6-6" />
+              <path d="M18 2l4 4" />
+            </FaceIcon>
+          </CubeFace>
+          {/* Left — Document */}
+          <CubeFace transform="rotateY(-90deg) translateZ(36px)">
+            <FaceIcon>
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <path d="M14 2v6h6M9 13h6M9 17h6" />
+            </FaceIcon>
+          </CubeFace>
+          {/* Top — Ballot box */}
+          <CubeFace transform="rotateX(90deg) translateZ(36px)">
+            <FaceIcon>
+              <rect x="3" y="8" width="18" height="13" rx="2" />
+              <path d="M9 8V5a3 3 0 0 1 6 0v3" />
+              <path d="M9 13l2 2 4-4" />
+            </FaceIcon>
+          </CubeFace>
+          {/* Bottom — Magnifying glass */}
+          <CubeFace transform="rotateX(-90deg) translateZ(36px)">
+            <FaceIcon>
+              <circle cx="11" cy="11" r="7" />
+              <path d="M21 21l-4.35-4.35" />
+            </FaceIcon>
+          </CubeFace>
+        </div>
       </div>
-      <div className="grid gap-px bg-rule border border-rule rounded-[6px] overflow-hidden" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(150px, 100%), 1fr))' }}>
-        {[0, 1, 2, 3].map((i) => (
-          <div key={i} className="bg-surface p-5 flex flex-col gap-2">
-            <div className="h-3 w-24 bg-rule-soft rounded" />
-            <div className="h-8 w-20 bg-rule rounded" />
-          </div>
-        ))}
-      </div>
-      <div className="flex flex-col gap-4">
-        <div className="h-6 w-28 bg-rule rounded" />
-        {[0, 1].map((i) => (
-          <div key={i} className="py-4 border-b border-rule flex gap-5">
-            <div className="h-3 w-20 bg-rule-soft rounded mt-1" />
-            <div className="flex-1 flex flex-col gap-2">
-              <div className="h-5 bg-rule rounded" />
-              <div className="h-3 w-3/4 bg-rule-soft rounded" />
-            </div>
-          </div>
-        ))}
-      </div>
-      <div className="flex flex-col gap-6">
-        {[0, 1, 2].map((i) => (
-          <div key={i} className="flex flex-col gap-3">
-            <div className="h-6 w-32 bg-rule rounded" />
-            <div className="h-4 bg-rule-soft rounded" />
-            <div className="h-4 w-5/6 bg-rule-soft rounded" />
-            <div className="h-4 w-4/6 bg-rule-soft rounded" />
-          </div>
-        ))}
+
+      {/* Message */}
+      <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+        <p
+          style={{
+            margin: 0,
+            fontSize: 17,
+            fontWeight: 500,
+            color: '#15201B',
+            fontFamily: 'inherit',
+            opacity: visible ? 1 : 0,
+            transition: 'opacity 0.32s ease',
+            minHeight: '1.6em',
+          }}
+        >
+          {LOADER_MESSAGES[idx]}
+        </p>
+        <p style={{ margin: 0, fontSize: 13, color: '#59625C', fontFamily: 'inherit' }}>
+          This usually takes 15–30 seconds.
+        </p>
       </div>
     </div>
   )
@@ -528,7 +620,7 @@ function SummaryPageInner({
             </p>
           </header>
 
-          {loading && <Skeleton />}
+          {loading && <SummarizeLoader />}
 
           {error && (
             <div className="bg-surface border border-rule rounded-[6px] p-6 text-center">
