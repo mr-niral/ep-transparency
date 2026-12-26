@@ -115,6 +115,48 @@ export async function scrapeMeetings(): Promise<Meeting[]> {
     }
   })
 
+  const today = new Date().toISOString().split('T')[0]
+
+  // Returns the 4-digit year embedded in a URL filename, if present (e.g. "March_2016.pdf" → 2016)
+  function urlYear(url: string): number | null {
+    const filename = url.split('/').pop() ?? ''
+    const m = filename.match(/\b(20\d{2}|19\d{2})\b/)
+    if (!m) return null
+    const y = parseInt(m[1])
+    return y >= 1990 && y <= 2040 ? y : null
+  }
+
+  for (const meeting of meetingMap.values()) {
+    const isFuture = meeting.parsedDate > today
+
+    // Guard 1: future meetings cannot have approved minutes, director letters, or recordings
+    if (isFuture) {
+      delete meeting.minutesUrl
+      delete meeting.videoUrl
+      delete meeting.directorLetterUrl
+    }
+
+    // Guard 2: drop any document whose URL contains a year that conflicts with the meeting year
+    for (const field of ['agendaUrl', 'minutesUrl', 'directorLetterUrl'] as const) {
+      const url = meeting[field]
+      if (!url) continue
+      const uy = urlYear(url)
+      if (uy !== null && Math.abs(uy - meeting.year) > 1) {
+        delete meeting[field]
+      }
+    }
+
+    // Guard 3: filename-type conflict — drop if the filename contradicts the link label
+    if (meeting.minutesUrl) {
+      const fn = (meeting.minutesUrl.split('/').pop() ?? '').toLowerCase()
+      if (fn.includes('agenda') && !fn.includes('minutes')) delete meeting.minutesUrl
+    }
+    if (meeting.agendaUrl) {
+      const fn = (meeting.agendaUrl.split('/').pop() ?? '').toLowerCase()
+      if (fn.includes('minutes') && !fn.includes('agenda')) delete meeting.agendaUrl
+    }
+  }
+
   return Array.from(meetingMap.values())
     .filter((m) => m.year > 0)
     .sort((a, b) => b.parsedDate.localeCompare(a.parsedDate))

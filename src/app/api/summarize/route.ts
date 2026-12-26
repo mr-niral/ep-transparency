@@ -8,12 +8,73 @@ export const maxDuration = 60
 
 const client = new Anthropic()
 
+// Bump this when the prompt or schema changes to invalidate old cached summaries.
+const PROMPT_VERSION = 2
+
 const UNPUBLISHED_PHRASES = [
   'not currently published',
   'not been published',
   'please try again later',
   'contact the publisher',
 ]
+
+// ── Tool definition for structured output ───────────────────────────────────
+// Using tool use guarantees the API returns structurally valid JSON — no
+// markdown fences, no truncated output, no need for client-side regex cleanup.
+
+const SUMMARY_TOOL: Anthropic.Tool = {
+  name: 'summarize',
+  description: 'Generate a structured summary of a government meeting document.',
+  input_schema: {
+    type: 'object' as const,
+    properties: {
+      key_figures: {
+        type: 'array',
+        description: '2–4 notable numbers, dollar amounts, or counts from the document.',
+        items: {
+          type: 'object',
+          properties: {
+            label: { type: 'string' },
+            value: { type: 'string' },
+          },
+          required: ['label', 'value'],
+        },
+      },
+      decisions: {
+        type: 'array',
+        description:
+          'Every formal motion or vote in the document. For agendas, list items scheduled for consideration — do not use "approved" or "failed" for agenda items. For minutes, record the actual vote outcome.',
+        items: {
+          type: 'object',
+          properties: {
+            status: {
+              type: 'string',
+              enum: ['approved', 'failed', 'tabled', 'scheduled'],
+            },
+            motion: { type: 'string' },
+            notes: { type: 'string' },
+          },
+          required: ['status', 'motion'],
+        },
+      },
+      sections: {
+        type: 'array',
+        description: '3–6 short narrative paragraphs covering the main topics.',
+        items: {
+          type: 'object',
+          properties: {
+            heading: { type: 'string' },
+            body: { type: 'string' },
+          },
+          required: ['heading', 'body'],
+        },
+      },
+    },
+    required: ['key_figures', 'decisions', 'sections'],
+  },
+}
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
 
 function isGranicusViewerUrl(url: string): boolean {
   try {
@@ -42,14 +103,11 @@ function isBoardBookViewerUrl(url: string): boolean {
 function extractBoardBookText(html: string): string {
   const $ = cheerio.load(html)
   $('script, style, noscript, head, nav, header, footer').remove()
-  // BoardBook renders agenda/minutes as structured HTML — grab the main content area
   const main = $('#AgendaContainer, #MinutesContainer, .agenda-content, main, #mainContent')
-  const text = (main.length ? main : $('body')).text().replace(/\s+/g, ' ').trim()
-  return text
+  return (main.length ? main : $('body')).text().replace(/\s+/g, ' ').trim()
 }
 
 function extractBoardBookDocumentId(html: string): string | null {
-  // Minutes are served as a PDF viewer — the document ID is in a hidden input
   const match = html.match(/id="NewDocumentViewerDocumentID"[^>]*value="(\d+)"/)
   return match ? match[1] : null
 }
@@ -60,26 +118,22 @@ function extractGranicusText(html: string): string {
   return $('body').text().replace(/\s+/g, ' ').trim()
 }
 
-function extractJsonFromText(text: string): string {
-  // Strip markdown code fences
-  let s = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim()
-  // Extract just the outermost JSON object in case there's surrounding prose
-  const start = s.indexOf('{')
-  const end = s.lastIndexOf('}')
-  if (start !== -1 && end > start) s = s.slice(start, end + 1)
-  return s
+interface StructuredSummary {
+  key_figures: { label: string; value: string }[]
+  decisions: { status: string; motion: string; notes?: string }[]
+  sections: { heading: string; body: string }[]
 }
 
-const STRUCTURED_PROMPT = `Respond with a single raw JSON object and nothing else — no markdown fences, no explanation, no text before or after the JSON. Use this exact shape:
-{"key_figures":[{"label":"...","value":"..."}],"decisions":[{"status":"approved","motion":"...","notes":"..."}],"sections":[{"heading":"...","body":"..."}]}
-Rules:
-- key_figures: 2–4 items with notable numbers, dollar amounts, or counts from the document.
-- decisions: every formal motion or vote, status must be exactly "approved", "failed", or "tabled".
-- sections: 3–6 short narrative paragraphs covering the main topics.
-- No preamble, no date restatement, no "Here is a summary" opener. Plain text only inside JSON string values.`
+function isValidSummary(obj: unknown): obj is StructuredSummary {
+  if (!obj || typeof obj !== 'object') return false
+  const s = obj as Record<string, unknown>
+  return Array.isArray(s.key_figures) && Array.isArray(s.decisions) && Array.isArray(s.sections)
+}
+
+// ── Blob cache ───────────────────────────────────────────────────────────────
 
 function blobCachePath(village: string, board: string, date: string, docType: string): string {
-  return `summaries/${village}/${board}/${date}/${docType}.json`
+  return `summaries/${village}/${board}/${date}/${docType}-v${PROMPT_VERSION}.json`
 }
 
 async function readBlobCache(cachePath: string): Promise<{ summary: string } | null> {
@@ -93,9 +147,9 @@ async function readBlobCache(cachePath: string): Promise<{ summary: string } | n
   }
 }
 
-async function writeBlobCache(cachePath: string, payload: { summary: string }): Promise<void> {
+async function writeBlobCache(cachePath: string, summary: StructuredSummary): Promise<void> {
   try {
-    await put(cachePath, JSON.stringify(payload), {
+    await put(cachePath, JSON.stringify({ summary: JSON.stringify(summary) }), {
       access: 'public',
       addRandomSuffix: false,
       allowOverwrite: true,
@@ -106,6 +160,47 @@ async function writeBlobCache(cachePath: string, payload: { summary: string }): 
   }
 }
 
+// ── In-process deduplication ─────────────────────────────────────────────────
+// Concurrent requests on the same serverless instance share one generation.
+
+const inFlight = new Map<string, Promise<StructuredSummary>>()
+
+// ── Tool use helper ───────────────────────────────────────────────────────────
+
+function extractToolResult(message: Anthropic.Message): StructuredSummary | null {
+  const toolUse = message.content.find((c) => c.type === 'tool_use')
+  if (!toolUse || toolUse.type !== 'tool_use') return null
+  const input = toolUse.input
+  return isValidSummary(input) ? input : null
+}
+
+async function callWithTool(messages: Anthropic.MessageParam[]): Promise<StructuredSummary> {
+  const message = await client.messages.create({
+    model: ANTHROPIC_MODEL,
+    max_tokens: 4096,
+    tools: [SUMMARY_TOOL],
+    tool_choice: { type: 'tool', name: 'summarize' },
+    messages,
+  })
+  console.log(
+    `[ai] route=summarize model=${ANTHROPIC_MODEL} in=${message.usage.input_tokens} out=${message.usage.output_tokens}`,
+  )
+  const result = extractToolResult(message)
+  if (!result) throw new Error('Tool use returned no valid structured summary')
+  return result
+}
+
+async function callWithToolAndRetry(messages: Anthropic.MessageParam[]): Promise<StructuredSummary> {
+  try {
+    return await callWithTool(messages)
+  } catch (err) {
+    console.error('[summarize] First attempt failed, retrying once:', err)
+    return await callWithTool(messages)
+  }
+}
+
+// ── Main handler ─────────────────────────────────────────────────────────────
+
 export async function POST(req: NextRequest) {
   const { pdfUrl, docType, boardType, structured, village, board, date } = await req.json()
 
@@ -113,266 +208,137 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Missing pdfUrl' }, { status: 400 })
   }
 
-  // Check server-side blob cache before calling Anthropic
-  const cachePath = village && board && date && docType
-    ? blobCachePath(village, board, date, docType)
-    : null
+  // Only the structured path is supported now; non-structured calls fall through
+  // unchanged for backwards compatibility.
+  if (!structured) {
+    return NextResponse.json({ error: 'Only structured summaries are supported.' }, { status: 400 })
+  }
 
+  const cachePath =
+    village && board && date && docType
+      ? blobCachePath(village, board, date, docType)
+      : null
+
+  // Serve from blob cache if available
   if (cachePath) {
     const cached = await readBlobCache(cachePath)
-    if (cached) return NextResponse.json({ ...cached, fromCache: true })
+    if (cached) {
+      console.log(`[summarize] cache hit: ${cachePath}`)
+      return NextResponse.json({ ...cached, fromCache: true })
+    }
   }
 
-  const boardLabel = boardType === 'village' ? 'village board' : boardType === 'school' ? 'school board' : 'public library board'
+  const boardLabel =
+    boardType === 'village'
+      ? 'village board'
+      : boardType === 'school'
+        ? 'school board'
+        : 'public library board'
+
   const typeLabel =
     docType === 'agenda'
-      ? 'meeting agenda'
+      ? 'meeting agenda (what is planned — nothing has been voted on yet)'
       : docType === 'director'
         ? "director's letter"
-        : 'meeting minutes'
+        : 'meeting minutes (record of what was discussed and decided)'
 
-  const prompt = structured
-    ? `This is a ${boardLabel} ${typeLabel}.\n${STRUCTURED_PROMPT}`
-    : `This is a ${boardLabel} ${typeLabel}. Please summarize it in plain, accessible English for a community member who wants to understand what was discussed or decided. Use bullet points for the key topics or decisions. Keep it under 300 words. Avoid jargon.`
+  const userInstruction = `This is a ${boardLabel} ${typeLabel}. Use the summarize tool.`
 
-  // Granicus viewer pages return HTML — extract text and send as plain text to Claude
-  if (isGranicusViewerUrl(pdfUrl)) {
-    let htmlText: string
-    try {
-      const res = await fetch(pdfUrl, {
-        headers: { 'User-Agent': 'ep-transparency/1.0' },
-      })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      htmlText = await res.text()
-    } catch (err) {
-      console.error('Failed to fetch Granicus page:', pdfUrl, err)
-      return NextResponse.json(
-        { error: 'Step 1 failed: could not retrieve the agenda page.' },
-        { status: 502 }
-      )
+  // ── Generation function (shared by dedup) ────────────────────────────────
+
+  async function generate(): Promise<StructuredSummary> {
+    // ── Granicus viewer ──────────────────────────────────────────────────────
+    if (isGranicusViewerUrl(pdfUrl)) {
+      const res = await fetch(pdfUrl, { headers: { 'User-Agent': 'ep-transparency/1.0' } })
+      if (!res.ok) throw new Error(`Granicus HTTP ${res.status}`)
+      const text = extractGranicusText(await res.text())
+      const lower = text.toLowerCase()
+      if (!text || text.length < 200 || UNPUBLISHED_PHRASES.some((p) => lower.includes(p))) {
+        throw Object.assign(new Error('Document not published'), { status: 404 })
+      }
+      console.log(`[summarize] Granicus text length: ${text.length}`)
+      return callWithToolAndRetry([
+        { role: 'user', content: `${userInstruction}\n\n---\n\n${text.slice(0, 12000)}` },
+      ])
     }
 
-    const text = extractGranicusText(htmlText)
-    const lowerText = text.toLowerCase()
+    // ── BoardBook viewer ─────────────────────────────────────────────────────
+    if (isBoardBookViewerUrl(pdfUrl)) {
+      const res = await fetch(pdfUrl, { headers: { 'User-Agent': 'village-hall-record/1.0' } })
+      if (!res.ok) throw new Error(`BoardBook HTTP ${res.status}`)
+      const html = await res.text()
+      const text = extractBoardBookText(html)
+      console.log(`[summarize] BoardBook text length: ${text.length}`)
 
-    console.log(`Granicus text length for ${pdfUrl}: ${text.length}`)
-
-    if (
-      !text ||
-      text.length < 200 ||
-      UNPUBLISHED_PHRASES.some((p) => lowerText.includes(p))
-    ) {
-      return NextResponse.json(
-        { error: 'This document has not been published yet.' },
-        { status: 404 }
-      )
-    }
-
-    try {
-      const message = await client.messages.create({
-        model: ANTHROPIC_MODEL,
-        max_tokens: structured ? 2048 : 1024,
-        system: structured
-          ? [{ type: 'text' as const, text: STRUCTURED_PROMPT, cache_control: { type: 'ephemeral' } }]
-          : undefined,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: structured
-                  ? `This is a ${boardLabel} ${typeLabel}.\n\n---\n\n${text.slice(0, 12000)}`
-                  : `${prompt}\n\n---\n\n${text.slice(0, 12000)}`,
-              },
-            ],
-          },
-        ],
-      })
-
-      console.log(`[ai] route=summarize/granicus model=${ANTHROPIC_MODEL} in=${message.usage.input_tokens} out=${message.usage.output_tokens}`)
-      const raw = message.content[0].type === 'text' ? message.content[0].text : ''
-      if (structured) console.log('[summarize] raw structured output:', raw.slice(0, 500))
-      const summary = structured ? extractJsonFromText(raw) : raw
-      if (cachePath) await writeBlobCache(cachePath, { summary })
-      return NextResponse.json({ summary })
-    } catch (err) {
-      console.error('Claude API error (Granicus):', err)
-      const msg = err instanceof Error ? err.message : String(err)
-      return NextResponse.json(
-        { error: `Step 2 failed: ${msg}` },
-        { status: 500 }
-      )
-    }
-  }
-
-  // BoardBook viewer pages — extract HTML text and send to Claude
-  if (isBoardBookViewerUrl(pdfUrl)) {
-    let htmlText: string
-    try {
-      const res = await fetch(pdfUrl, {
-        headers: { 'User-Agent': 'village-hall-record/1.0' },
-      })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      htmlText = await res.text()
-    } catch (err) {
-      console.error('Failed to fetch BoardBook page:', pdfUrl, err)
-      return NextResponse.json(
-        { error: 'Could not retrieve the document.' },
-        { status: 502 }
-      )
-    }
-
-    const text = extractBoardBookText(htmlText)
-    console.log(`BoardBook text length for ${pdfUrl}: ${text.length}`)
-
-    // Minutes are rendered as a JS PDF viewer — text will be < 200. Pivot to the actual PDF.
-    if (text.length < 200) {
-      const docId = extractBoardBookDocumentId(htmlText)
-      if (docId) {
+      if (text.length < 200) {
+        // Minutes are in a PDF viewer — extract via direct PDF URL
+        const docId = extractBoardBookDocumentId(html)
+        if (!docId) throw Object.assign(new Error('Document not published'), { status: 404 })
         const orgMatch = new URL(pdfUrl).pathname.match(/\/(\d+)(?:\/|$)/)
         const orgId = orgMatch ? orgMatch[1] : ''
         const directPdfUrl = `https://meetings.boardbook.org/Documents/DownloadPDF/${docId}?org=${orgId}`
-        console.log(`BoardBook PDF viewer detected — fetching PDF: ${directPdfUrl}`)
-        let pdfBuf: Buffer
-        try {
-          const pdfRes = await fetch(directPdfUrl, { headers: { 'User-Agent': 'village-hall-record/1.0' } })
-          if (!pdfRes.ok) throw new Error(`HTTP ${pdfRes.status}`)
-          pdfBuf = Buffer.from(await pdfRes.arrayBuffer())
-        } catch (err) {
-          console.error('Failed to fetch BoardBook PDF:', directPdfUrl, err)
-          return NextResponse.json({ error: 'Could not retrieve the document.' }, { status: 502 })
-        }
-        try {
-          const message = await client.messages.create({
-            model: ANTHROPIC_MODEL,
-            max_tokens: structured ? 2048 : 1024,
-            system: structured
-              ? [{ type: 'text' as const, text: STRUCTURED_PROMPT, cache_control: { type: 'ephemeral' } }]
-              : undefined,
-            messages: [{
-              role: 'user',
-              content: [
-                {
-                  type: 'document',
-                  source: { type: 'base64', media_type: 'application/pdf', data: pdfBuf.toString('base64') },
-                  cache_control: { type: 'ephemeral' },
-                },
-                { type: 'text', text: structured ? `This is a ${boardLabel} ${typeLabel}.` : prompt },
-              ],
-            }],
-          })
-          console.log(`[ai] route=summarize/boardbook-pdf model=${ANTHROPIC_MODEL} in=${message.usage.input_tokens} out=${message.usage.output_tokens}`)
-          const raw = message.content[0].type === 'text' ? message.content[0].text : ''
-          const summary = structured ? extractJsonFromText(raw) : raw
-          if (cachePath) await writeBlobCache(cachePath, { summary })
-          return NextResponse.json({ summary })
-        } catch (err) {
-          console.error('Claude API error (BoardBook PDF):', err)
-          const msg = err instanceof Error ? err.message : String(err)
-          return NextResponse.json({ error: `Summary failed: ${msg}` }, { status: 500 })
-        }
-      }
-      return NextResponse.json(
-        { error: 'This document does not appear to be published yet.' },
-        { status: 404 }
-      )
-    }
-
-    try {
-      const message = await client.messages.create({
-        model: ANTHROPIC_MODEL,
-        max_tokens: structured ? 2048 : 1024,
-        system: structured
-          ? [{ type: 'text' as const, text: STRUCTURED_PROMPT, cache_control: { type: 'ephemeral' } }]
-          : undefined,
-        messages: [
-          {
-            role: 'user',
-            content: [{ type: 'text', text: structured
-              ? `This is a ${boardLabel} ${typeLabel}.\n\n---\n\n${text.slice(0, 12000)}`
-              : `${prompt}\n\n---\n\n${text.slice(0, 12000)}` }],
-          },
-        ],
-      })
-      console.log(`[ai] route=summarize/boardbook-text model=${ANTHROPIC_MODEL} in=${message.usage.input_tokens} out=${message.usage.output_tokens}`)
-      const raw = message.content[0].type === 'text' ? message.content[0].text : ''
-      const summary = structured ? extractJsonFromText(raw) : raw
-      if (cachePath) await writeBlobCache(cachePath, { summary })
-      return NextResponse.json({ summary })
-    } catch (err) {
-      console.error('Claude API error (BoardBook):', err)
-      const msg = err instanceof Error ? err.message : String(err)
-      return NextResponse.json({ error: `Summary failed: ${msg}` }, { status: 500 })
-    }
-  }
-
-  // PDF path — fetch binary and send as base64 document to Claude
-  let pdfBuffer: Buffer
-  try {
-    const res = await fetch(pdfUrl, {
-      headers: { 'User-Agent': 'ep-transparency/1.0' },
-    })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const contentType = res.headers.get('content-type') ?? ''
-    if (!contentType.includes('pdf') && !contentType.includes('octet-stream')) {
-      console.error('Unexpected content-type for PDF fetch:', contentType, pdfUrl)
-      return NextResponse.json(
-        { error: 'Could not retrieve the document. It may no longer be available.' },
-        { status: 502 }
-      )
-    }
-    pdfBuffer = Buffer.from(await res.arrayBuffer())
-  } catch (err) {
-    console.error('Failed to fetch PDF:', err)
-    return NextResponse.json(
-      { error: 'Could not retrieve the document. It may no longer be available.' },
-      { status: 502 }
-    )
-  }
-
-  const base64Pdf = pdfBuffer.toString('base64')
-
-  try {
-    const message = await client.messages.create({
-      model: ANTHROPIC_MODEL,
-      max_tokens: structured ? 2048 : 1024,
-      system: structured
-        ? [{ type: 'text' as const, text: STRUCTURED_PROMPT, cache_control: { type: 'ephemeral' } }]
-        : undefined,
-      messages: [
-        {
+        const pdfRes = await fetch(directPdfUrl, { headers: { 'User-Agent': 'village-hall-record/1.0' } })
+        if (!pdfRes.ok) throw new Error(`BoardBook PDF HTTP ${pdfRes.status}`)
+        const pdfBuf = Buffer.from(await pdfRes.arrayBuffer())
+        return callWithToolAndRetry([{
           role: 'user',
           content: [
-            {
-              type: 'document',
-              source: {
-                type: 'base64',
-                media_type: 'application/pdf',
-                data: base64Pdf,
-              },
-              cache_control: { type: 'ephemeral' },
-            },
-            {
-              type: 'text',
-              text: structured ? `This is a ${boardLabel} ${typeLabel}.` : prompt,
-            },
+            { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdfBuf.toString('base64') }, cache_control: { type: 'ephemeral' } },
+            { type: 'text', text: userInstruction },
           ],
-        },
-      ],
-    })
+        }])
+      }
 
-    console.log(`[ai] route=summarize/pdf model=${ANTHROPIC_MODEL} in=${message.usage.input_tokens} out=${message.usage.output_tokens}`)
-    const raw = message.content[0].type === 'text' ? message.content[0].text : ''
-    if (structured) console.log('[summarize] raw PDF structured output:', raw.slice(0, 500))
-    const summary = structured ? extractJsonFromText(raw) : raw
-    if (cachePath) await writeBlobCache(cachePath, { summary })
-    return NextResponse.json({ summary })
+      return callWithToolAndRetry([
+        { role: 'user', content: `${userInstruction}\n\n---\n\n${text.slice(0, 12000)}` },
+      ])
+    }
+
+    // ── PDF path ─────────────────────────────────────────────────────────────
+    const res = await fetch(pdfUrl, { headers: { 'User-Agent': 'ep-transparency/1.0' } })
+    if (!res.ok) throw new Error(`PDF HTTP ${res.status}`)
+    const contentType = res.headers.get('content-type') ?? ''
+    if (!contentType.includes('pdf') && !contentType.includes('octet-stream')) {
+      throw new Error(`Unexpected content-type: ${contentType}`)
+    }
+    const pdfBuffer = Buffer.from(await res.arrayBuffer())
+    return callWithToolAndRetry([{
+      role: 'user',
+      content: [
+        { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdfBuffer.toString('base64') }, cache_control: { type: 'ephemeral' } },
+        { type: 'text', text: userInstruction },
+      ],
+    }])
+  }
+
+  // ── Dedup + run ──────────────────────────────────────────────────────────
+
+  const key = cachePath ?? pdfUrl
+  let promise = inFlight.get(key)
+  if (!promise) {
+    promise = generate().finally(() => inFlight.delete(key))
+    inFlight.set(key, promise)
+  }
+
+  let summary: StructuredSummary
+  try {
+    summary = await promise
   } catch (err) {
-    console.error('Claude API error:', err)
+    const isNotPublished = err instanceof Error && (err as Error & { status?: number }).status === 404
+    if (isNotPublished) {
+      return NextResponse.json({ error: 'This document has not been published yet.' }, { status: 404 })
+    }
+    console.error('[summarize] generation failed:', err)
     return NextResponse.json(
       { error: 'Could not generate summary. Please try again.' },
-      { status: 500 }
+      { status: 500 },
     )
   }
+
+  // Save only valid summaries to blob
+  if (cachePath) {
+    await writeBlobCache(cachePath, summary)
+  }
+
+  return NextResponse.json({ summary: JSON.stringify(summary) })
 }

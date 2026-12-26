@@ -11,7 +11,3 @@
   }
 }
 
-@keyframes cube-spin {
-  from { transform: rotateX(22deg) rotateY(0deg); }
-  to   { transform: rotateX(22deg) rotateY(360deg); }
-}

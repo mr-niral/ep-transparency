@@ -383,14 +383,15 @@ function TrusteesSection({
       .sort((a, b) => a.parsedDate.localeCompare(b.parsedDate))
   }, [meetings, data.extractions, activeYear])
 
-  // Year stats
+  // All meetings the scraper knows about for this year (the "listed" count)
+  const scraperYearCount = useMemo(
+    () => meetings.filter((m) => m.year === activeYear).length,
+    [meetings, activeYear]
+  )
+
+  // Year stats: counted = meetings with processed minutes (from extractions)
   const yearStats = useMemo(() => {
-    const now = new Date()
-    const withMinutes = yearMeetings.filter((m) => m.minutesUrl).length
-    const awaiting = yearMeetings.filter(
-      (m) => !m.minutesUrl && new Date(m.parsedDate + 'T23:59:59') < now
-    ).length
-    return { total: yearMeetings.length, withMinutes, awaiting }
+    return { counted: yearMeetings.length }
   }, [yearMeetings])
 
   const rows = useMemo(
@@ -430,8 +431,12 @@ function TrusteesSection({
             Attendance in {activeYear}
           </h2>
           <p className="m-0 text-[15px] text-ink-2">
-            {yearStats.total} meetings held · {yearStats.withMinutes} with approved minutes
-            {yearStats.awaiting > 0 && ` · ${yearStats.awaiting} awaiting minutes`}
+            {scraperYearCount} meeting{scraperYearCount === 1 ? '' : 's'} listed
+            {' · '}
+            {yearStats.counted} counted from approved minutes
+            {scraperYearCount > yearStats.counted && (
+              ` · ${scraperYearCount - yearStats.counted} without approved minutes yet`
+            )}
           </p>
         </div>
         {years.length > 1 && (
@@ -969,7 +974,7 @@ function VillageMeetingsInner({ params }: { params: Promise<{ slug: string }> })
                     >
                       {year}
                       <span className="font-sans text-[15px] font-normal text-muted">
-                        {yearMeetings.length} meetings
+                        {yearMeetings.length} {yearMeetings.length === 1 ? 'meeting' : 'meetings'}
                       </span>
                     </h2>
                   </div>
@@ -1005,7 +1010,7 @@ function VillageMeetingsInner({ params }: { params: Promise<{ slug: string }> })
                     >
                       {isExpanded
                         ? `Hide older ${year} meetings`
-                        : `Show ${yearMeetings.length - LIMIT} earlier ${year} meetings`}
+                        : `Show ${yearMeetings.length - LIMIT} earlier ${year} ${yearMeetings.length - LIMIT === 1 ? 'meeting' : 'meetings'}`}
                     </button>
                   )}
                 </section>

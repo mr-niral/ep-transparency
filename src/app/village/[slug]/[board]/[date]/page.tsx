@@ -15,7 +15,7 @@ interface KeyFigure {
 }
 
 interface Decision {
-  status: 'approved' | 'failed' | 'tabled'
+  status: 'approved' | 'failed' | 'tabled' | 'scheduled'
   motion: string
   notes?: string
 }
@@ -54,137 +54,108 @@ function statusColor(status: Decision['status']): string {
   return '#46504A'
 }
 
-// ── SummarizeLoader ───────────────────────────────────────────────────────────
+// ── SummaryLoader ────────────────────────────────────────────────────────────
 
-const LOADER_MESSAGES = [
-  'Reading the agenda…',
-  'Counting the votes…',
-  'Following the money…',
-  'Parsing parliamentary procedure…',
-  'Your tax dollars at work…',
-  'Checking who showed up…',
-  'Translating government speak…',
-  'Decoding the motion to table the motion…',
+const STEP_MS = 2600
+const LATE_AFTER = 7
+const HALF = 48
+
+const FACES = [
+  {
+    message: 'Calling the meeting to order…',
+    place: 'rotateY(0deg)', turn: [0, 0] as [number, number], color: '#1e4d36',
+    icon: 'M24 5v6M24 5h7v4h-7M6 20 24 11l18 9ZM10 20v18M19 20v18M29 20v18M38 20v18M5 42h38M8 38h32',
+  },
+  {
+    message: 'Taking roll…',
+    place: 'rotateY(90deg)', turn: [0, -90] as [number, number], color: '#2b6247',
+    icon: 'M17 9h-6v34h26V9h-6M17 6h14v7H17ZM16 22l2.5 2.5L23 20M28 22h4M16 33l2.5 2.5L23 31M28 33h4',
+  },
+  {
+    message: 'Reading the fine print…',
+    place: 'rotateY(180deg)', turn: [0, -180] as [number, number], color: '#1e4d36',
+    icon: 'M11 5h18l8 8v30H11ZM29 5v8h8M17 20h14M17 27h14M17 34h8',
+  },
+  {
+    message: 'Waiting for someone to second that…',
+    place: 'rotateY(-90deg)', turn: [0, -270] as [number, number], color: '#2b6247',
+    icon: 'M14 17 25 6M26 29 37 18M16 15l12 12 7-7L23 8ZM22 21 7 36l4 4 15-15M24 42h18M27 42v-4h12v4',
+  },
+  {
+    message: 'Counting the ayes and nays…',
+    place: 'rotateX(90deg)', turn: [-90, -360] as [number, number], color: '#15382a',
+    icon: 'M15 26V6h18v20M19 15l4 4 7-8M11 26H7v16h34V26h-4M11 26h26M7 33h34',
+  },
+  {
+    message: 'Translating it into plain English…',
+    place: 'rotateX(-90deg)', turn: [-270, -360] as [number, number], color: '#15382a',
+    icon: 'M24 13c-4-4-10-5-18-5v29c8 0 14 1 18 5 4-4 10-5 18-5V8c-8 0-14 1-18 5ZM24 13v29M12 17c3 0 5 .5 7 1.5M12 24c3 0 5 .5 7 1.5M36 17c-3 0-5 .5-7 1.5M36 24c-3 0-5 .5-7 1.5',
+  },
 ]
 
-function CubeFace({ children, transform }: { children: React.ReactNode; transform: string }) {
-  return (
-    <div
-      style={{
-        position: 'absolute',
-        width: 72,
-        height: 72,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: '#1E4D36',
-        border: '2px solid #123323',
-        borderRadius: 10,
-        transform,
-      }}
-    >
-      {children}
-    </div>
-  )
-}
-
-function FaceIcon({ children }: { children: React.ReactNode }) {
-  return (
-    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {children}
-    </svg>
-  )
-}
-
-function SummarizeLoader() {
-  const [idx, setIdx] = useState(0)
-  const [visible, setVisible] = useState(true)
+function SummaryLoader() {
+  const [step, setStep] = useState(0)
+  const [reduceMotion, setReduceMotion] = useState(false)
 
   useEffect(() => {
-    const timer = setInterval(() => {
-      setVisible(false)
-      setTimeout(() => {
-        setIdx((i) => (i + 1) % LOADER_MESSAGES.length)
-        setVisible(true)
-      }, 320)
-    }, 3200)
-    return () => clearInterval(timer)
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const update = () => setReduceMotion(query.matches)
+    update()
+    query.addEventListener('change', update)
+    const timer = setInterval(() => setStep((s) => s + 1), STEP_MS)
+    return () => {
+      clearInterval(timer)
+      query.removeEventListener('change', update)
+    }
   }, [])
 
+  const current = step % FACES.length
+  const lap = Math.floor(step / FACES.length) * -360
+  const [x, y] = FACES[current].turn
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '400px', gap: '48px' }}>
-      {/* Cube */}
-      <div style={{ perspective: '500px', width: 72, height: 72 }}>
-        <div style={{ width: 72, height: 72, position: 'relative', transformStyle: 'preserve-3d', animation: 'cube-spin 5s linear infinite' }}>
-          {/* Front — Building */}
-          <CubeFace transform="translateZ(36px)">
-            <FaceIcon>
-              <path d="M3 21h18" />
-              <path d="M5 21V9l7-6 7 6v12" />
-              <path d="M10 21v-6h4v6" />
-            </FaceIcon>
-          </CubeFace>
-          {/* Back — Scale of justice */}
-          <CubeFace transform="rotateY(180deg) translateZ(36px)">
-            <FaceIcon>
-              <path d="M12 3v18" />
-              <path d="M5.5 7l-3 5h6l-3-5z" />
-              <path d="M18.5 7l-3 5h6l-3-5z" />
-              <path d="M4 20h16" />
-            </FaceIcon>
-          </CubeFace>
-          {/* Right — Gavel */}
-          <CubeFace transform="rotateY(90deg) translateZ(36px)">
-            <FaceIcon>
-              <path d="M14 2l8 8-11 11-8-8 11-11z" />
-              <path d="M2 22l6-6" />
-              <path d="M18 2l4 4" />
-            </FaceIcon>
-          </CubeFace>
-          {/* Left — Document */}
-          <CubeFace transform="rotateY(-90deg) translateZ(36px)">
-            <FaceIcon>
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <path d="M14 2v6h6M9 13h6M9 17h6" />
-            </FaceIcon>
-          </CubeFace>
-          {/* Top — Ballot box */}
-          <CubeFace transform="rotateX(90deg) translateZ(36px)">
-            <FaceIcon>
-              <rect x="3" y="8" width="18" height="13" rx="2" />
-              <path d="M9 8V5a3 3 0 0 1 6 0v3" />
-              <path d="M9 13l2 2 4-4" />
-            </FaceIcon>
-          </CubeFace>
-          {/* Bottom — Magnifying glass */}
-          <CubeFace transform="rotateX(-90deg) translateZ(36px)">
-            <FaceIcon>
-              <circle cx="11" cy="11" r="7" />
-              <path d="M21 21l-4.35-4.35" />
-            </FaceIcon>
-          </CubeFace>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, padding: '28px 24px 32px', textAlign: 'center', color: '#15201b' }}>
+      <div aria-hidden="true" style={{ height: 172, width: 200, display: 'flex', alignItems: 'center', justifyContent: 'center', perspective: 720 }}>
+        <div style={{ width: 96, height: 96, transformStyle: 'preserve-3d', transform: 'rotateX(-18deg) rotateY(-26deg)' }}>
+          <div
+            style={{
+              position: 'relative', width: 96, height: 96, transformStyle: 'preserve-3d',
+              transform: reduceMotion ? 'none' : `rotateX(${x + lap}deg) rotateY(${y + lap}deg)`,
+              transition: reduceMotion ? 'none' : 'transform 900ms cubic-bezier(.6,.05,.25,1)',
+            }}
+          >
+            {FACES.map((face) => (
+              <div
+                key={face.message}
+                style={{
+                  position: 'absolute', inset: 0, boxSizing: 'border-box',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  background: face.color, border: '1px solid #f5f6f3',
+                  backfaceVisibility: 'hidden',
+                  transform: `${face.place} translateZ(${HALF}px)`,
+                }}
+              >
+                <svg width="60" height="60" viewBox="0 0 48 48" fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <path d={face.icon} />
+                </svg>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* Message */}
-      <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
-        <p
-          style={{
-            margin: 0,
-            fontSize: 17,
-            fontWeight: 500,
-            color: '#15201B',
-            fontFamily: 'inherit',
-            opacity: visible ? 1 : 0,
-            transition: 'opacity 0.32s ease',
-            minHeight: '1.6em',
-          }}
-        >
-          {LOADER_MESSAGES[idx]}
-        </p>
-        <p style={{ margin: 0, fontSize: 13, color: '#59625C', fontFamily: 'inherit' }}>
-          This usually takes 15–30 seconds.
-        </p>
+      <div aria-hidden="true" style={{ display: 'grid', width: '100%', fontFamily: 'Newsreader, Georgia, serif', fontSize: 25, fontWeight: 500, lineHeight: 1.2 }}>
+        {FACES.map((face, i) => (
+          <div key={face.message} style={{ gridArea: '1 / 1', opacity: i === current ? 1 : 0, transition: 'opacity 350ms ease' }}>
+            {face.message}
+          </div>
+        ))}
+      </div>
+
+      <div role="status" style={{ fontSize: 15, lineHeight: 1.5, color: '#4a554f' }}>
+        {step < LATE_AFTER
+          ? 'AI is writing this summary. It usually takes under a minute.'
+          : 'Still in session. Long documents take a little longer.'}
       </div>
     </div>
   )
@@ -444,6 +415,9 @@ function SummaryPageInner({
   const [error, setError] = useState('')
   const [docUrl, setDocUrl] = useState<string | null>(null)
 
+  const [retryCount, setRetryCount] = useState(0)
+  const [showLoader, setShowLoader] = useState(false)
+
   const [extraction, setExtraction] = useState<MeetingExtraction | null>(null)
   const [roster, setRoster] = useState<BoardRoster | null>(null)
   const [extractionLoading, setExtractionLoading] = useState(false)
@@ -486,16 +460,26 @@ function SummaryPageInner({
       .catch(() => {})
   }, [village, boardType, slug])
 
+  // Show loader only after 300ms delay so fast cached loads don't flash the cube
+  useEffect(() => {
+    if (!loading) { setShowLoader(false); return }
+    const t = setTimeout(() => setShowLoader(true), 300)
+    return () => clearTimeout(t)
+  }, [loading])
+
   // Load or fetch structured summary
   useEffect(() => {
     if (!meeting) return
 
-    const cacheKey = `${date}:${source}`
-    const cached = loadStructuredSummary(cacheKey)
-    if (cached) {
-      setSummary(cached as StructuredSummary)
-      setLoading(false)
-      return
+    // Check localStorage cache (skip on explicit retry)
+    if (retryCount === 0) {
+      const cacheKey = `${date}:${source}`
+      const cached = loadStructuredSummary(cacheKey)
+      if (cached) {
+        setSummary(cached as StructuredSummary)
+        setLoading(false)
+        return
+      }
     }
 
     const pdfUrl =
@@ -515,6 +499,7 @@ function SummaryPageInner({
     setLoading(true)
     setError('')
 
+    const cacheKey = `${date}:${source}`
     fetch('/api/summarize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -524,24 +509,20 @@ function SummaryPageInner({
       .then((data) => {
         if (data.summary) {
           try {
-            const raw = data.summary
-              .replace(/^```(?:json)?\s*/i, '')
-              .replace(/\s*```$/, '')
-              .trim()
-            const parsed = JSON.parse(raw) as StructuredSummary
+            const parsed = JSON.parse(data.summary) as StructuredSummary
             saveStructuredSummary(cacheKey, parsed)
             setSummary(parsed)
             setDocUrl(pdfUrl)
           } catch {
-            setError('Summary was generated but could not be parsed. Please try again.')
+            setError('Summary was generated but could not be parsed.')
           }
         } else if (data.error) {
           setError(data.error)
         }
       })
-      .catch(() => setError('Failed to generate summary. Please try again.'))
+      .catch(() => setError('Could not reach the server.'))
       .finally(() => setLoading(false))
-  }, [meeting, source, date, boardType])
+  }, [meeting, source, date, boardType, retryCount])
 
   // Fetch extraction + roster (minutes source only)
   useEffect(() => {
@@ -620,12 +601,41 @@ function SummaryPageInner({
             </p>
           </header>
 
-          {loading && <SummarizeLoader />}
+          {loading && showLoader && (
+            <div style={{ background: '#fff', border: '1px solid #d5d9d3', borderRadius: 6 }}>
+              <SummaryLoader />
+            </div>
+          )}
 
-          {error && (
-            <div className="bg-surface border border-rule rounded-[6px] p-6 text-center">
-              <p className="font-semibold text-signal mb-1">Could not generate summary</p>
-              <p className="text-[14px] text-ink-2">{error}</p>
+          {!loading && error && (
+            <div className="bg-surface border border-rule rounded-[6px] p-6" style={{ textAlign: 'center' }}>
+              <p className="m-0 font-semibold text-signal" style={{ marginBottom: 4 }}>
+                We couldn&apos;t write this summary.
+              </p>
+              <p className="m-0 text-[15px] text-ink-2" style={{ marginBottom: 16 }}>
+                The original documents are still available.
+              </p>
+              {meeting && (
+                <div className="flex flex-wrap justify-center gap-3" style={{ marginBottom: 16 }}>
+                  {meeting.agendaUrl && (
+                    <a href={meeting.agendaUrl} target="_blank" rel="noopener noreferrer" className="text-[14px] font-medium">Agenda</a>
+                  )}
+                  {meeting.minutesUrl && (
+                    <a href={meeting.minutesUrl} target="_blank" rel="noopener noreferrer" className="text-[14px] font-medium">Minutes</a>
+                  )}
+                  {meeting.directorLetterUrl && (
+                    <a href={meeting.directorLetterUrl} target="_blank" rel="noopener noreferrer" className="text-[14px] font-medium">Director&apos;s letter</a>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => { setError(''); setRetryCount((c) => c + 1) }}
+                className="h-10 px-5 font-semibold text-[15px] rounded cursor-pointer"
+                style={{ background: '#1E4D36', color: '#fff', border: 'none', fontFamily: 'inherit' }}
+              >
+                Try again
+              </button>
             </div>
           )}
 
