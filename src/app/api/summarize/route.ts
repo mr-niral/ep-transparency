@@ -295,8 +295,14 @@ export async function POST(req: NextRequest) {
     }
 
     // ── PDF path ─────────────────────────────────────────────────────────────
+    console.log(`[summarize] fetching PDF: ${pdfUrl}`)
     const res = await fetch(pdfUrl, { headers: { 'User-Agent': 'ep-transparency/1.0' } })
-    if (!res.ok) throw new Error(`PDF HTTP ${res.status}`)
+    if (!res.ok) {
+      if (res.status === 403) {
+        throw Object.assign(new Error('Document not accessible (403)'), { accessDenied: true })
+      }
+      throw new Error(`PDF HTTP ${res.status}`)
+    }
     const contentType = res.headers.get('content-type') ?? ''
     if (!contentType.includes('pdf') && !contentType.includes('octet-stream')) {
       throw new Error(`Unexpected content-type: ${contentType}`)
@@ -321,12 +327,19 @@ export async function POST(req: NextRequest) {
   }
 
   let summary: StructuredSummary
+  type StatusError = Error & { status?: number; accessDenied?: boolean }
   try {
     summary = await promise
   } catch (err) {
-    const isNotPublished = err instanceof Error && (err as Error & { status?: number }).status === 404
-    if (isNotPublished) {
+    const e = err as StatusError
+    if (e.status === 404) {
       return NextResponse.json({ error: 'This document has not been published yet.' }, { status: 404 })
+    }
+    if (e.accessDenied) {
+      return NextResponse.json(
+        { error: 'The source website blocks automated access to this document.' },
+        { status: 403 },
+      )
     }
     console.error('[summarize] generation failed:', err)
     return NextResponse.json(
