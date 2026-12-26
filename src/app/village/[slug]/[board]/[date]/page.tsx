@@ -417,6 +417,7 @@ function SummaryPageInner({
 
   const [retryCount, setRetryCount] = useState(0)
   const [showLoader, setShowLoader] = useState(false)
+  const [errorPermanent, setErrorPermanent] = useState(false)
 
   const [extraction, setExtraction] = useState<MeetingExtraction | null>(null)
   const [roster, setRoster] = useState<BoardRoster | null>(null)
@@ -498,6 +499,7 @@ function SummaryPageInner({
     setDocUrl(pdfUrl)
     setLoading(true)
     setError('')
+    setErrorPermanent(false)
 
     const cacheKey = `${date}:${source}`
     fetch('/api/summarize', {
@@ -505,8 +507,8 @@ function SummaryPageInner({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pdfUrl, docType: source, boardType, structured: true, village: slug, board, date }),
     })
-      .then((r) => r.json())
-      .then((data) => {
+      .then(async (r) => {
+        const data = await r.json()
         if (data.summary) {
           try {
             const parsed = JSON.parse(data.summary) as StructuredSummary
@@ -518,6 +520,7 @@ function SummaryPageInner({
           }
         } else if (data.error) {
           setError(data.error)
+          if (r.status === 403 || r.status === 404) setErrorPermanent(true)
         }
       })
       .catch(() => setError('Could not reach the server.'))
@@ -612,11 +615,11 @@ function SummaryPageInner({
               <p className="m-0 font-semibold text-signal" style={{ marginBottom: 4 }}>
                 We couldn&apos;t write this summary.
               </p>
-              <p className="m-0 text-[15px] text-ink-2" style={{ marginBottom: 16 }}>
-                The original documents are still available.
+              <p className="m-0 text-[15px] text-ink-2" style={{ marginBottom: meeting ? 16 : 0 }}>
+                {error}
               </p>
               {meeting && (
-                <div className="flex flex-wrap justify-center gap-3" style={{ marginBottom: 16 }}>
+                <div className="flex flex-wrap justify-center gap-3" style={{ marginBottom: errorPermanent ? 0 : 16 }}>
                   {meeting.agendaUrl && (
                     <a href={meeting.agendaUrl} target="_blank" rel="noopener noreferrer" className="text-[14px] font-medium">Agenda</a>
                   )}
@@ -628,14 +631,16 @@ function SummaryPageInner({
                   )}
                 </div>
               )}
-              <button
-                type="button"
-                onClick={() => { setError(''); setRetryCount((c) => c + 1) }}
-                className="h-10 px-5 font-semibold text-[15px] rounded cursor-pointer"
-                style={{ background: '#1E4D36', color: '#fff', border: 'none', fontFamily: 'inherit' }}
-              >
-                Try again
-              </button>
+              {!errorPermanent && (
+                <button
+                  type="button"
+                  onClick={() => { setError(''); setErrorPermanent(false); setRetryCount((c) => c + 1) }}
+                  className="h-10 px-5 font-semibold text-[15px] rounded cursor-pointer"
+                  style={{ background: '#1E4D36', color: '#fff', border: 'none', fontFamily: 'inherit' }}
+                >
+                  Try again
+                </button>
+              )}
             </div>
           )}
 
