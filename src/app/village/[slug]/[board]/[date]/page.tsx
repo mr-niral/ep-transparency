@@ -154,7 +154,7 @@ function SummaryLoader() {
 
       <div role="status" style={{ fontSize: 15, lineHeight: 1.5, color: '#4a554f' }}>
         {step < LATE_AFTER
-          ? 'AI is writing this summary. It usually takes under a minute.'
+          ? 'A summary is being generated. It usually takes under a minute.'
           : 'Still in session. Long documents take a little longer.'}
       </div>
     </div>
